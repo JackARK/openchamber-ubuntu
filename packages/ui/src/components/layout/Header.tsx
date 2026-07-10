@@ -33,6 +33,7 @@ import { useGitHubAuthStore } from '@/stores/useGitHubAuthStore';
 import { useRuntimeAPIs } from '@/hooks/useRuntimeAPIs';
 import { ContextUsageDisplay } from '@/components/ui/ContextUsageDisplay';
 import { WindowsWindowControls } from '@/components/desktop/WindowsWindowControls';
+import { LinuxWindowControls } from '@/components/desktop/LinuxWindowControls';
 import { UpdateDialog } from '@/components/ui/UpdateDialog';
 import { useDeviceInfo, useTabletStandalonePwaRuntime } from '@/lib/device';
 import { cn, hasModifier } from '@/lib/utils';
@@ -793,6 +794,13 @@ export const Header: React.FC<HeaderProps> = ({
       return false;
     }
     return Boolean(window.__OPENCHAMBER_ELECTRON__) && window.__OPENCHAMBER_PLATFORM__ === 'win32';
+  }, []);
+
+  const isLinuxElectronDesktop = React.useMemo(() => {
+    if (typeof window === 'undefined') {
+      return false;
+    }
+    return Boolean(window.__OPENCHAMBER_ELECTRON__) && window.__OPENCHAMBER_PLATFORM__ === 'linux';
   }, []);
 
   const macosMajorVersion = React.useMemo(() => {
@@ -2217,6 +2225,7 @@ export const Header: React.FC<HeaderProps> = ({
           />
           {desktopSidebarActions}
           <WindowsWindowControls visible={isWindowsElectronDesktop} />
+          <LinuxWindowControls visible={isLinuxElectronDesktop} />
         </div>
       </div>
     </div>

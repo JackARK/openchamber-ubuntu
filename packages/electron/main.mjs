@@ -192,6 +192,8 @@ const state = {
   sshStatuses: new Map(),
   sshLogs: new Map(),
   trayController: null,
+  trayAvailable: false,
+  closeToTray: process.platform !== 'darwin',
   lastFocusedWindowId: null,
   keepAwakeBlockerId: null,
 };
@@ -1967,9 +1969,12 @@ const getWindowIconPath = () => {
   if (process.platform !== 'win32' && process.platform !== 'linux') {
     return undefined;
   }
+  // Linux DEs/window managers generally can't read .ico, so use PNG there.
+  // Windows still uses .ico since it's the canonical format for that platform.
+  const iconFile = process.platform === 'linux' ? 'icon.png' : 'icon.ico';
   const iconPath = isDev
-    ? path.join(__dirname, 'resources', 'icons', 'icon.ico')
-    : path.join(process.resourcesPath, 'icons', 'icon.ico');
+    ? path.join(__dirname, 'resources', 'icons', iconFile)
+    : path.join(process.resourcesPath, 'icons', iconFile);
   return fs.existsSync(iconPath) ? iconPath : undefined;
 };
 
@@ -1991,7 +1996,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
   const desktopRequestHeaders = rendererRuntimeConfig.requestHeaders || {};
   const desktopHome = os.homedir() || '';
   const desktopMacosMajor = String(macosMajorVersion());
-  const usesCustomTitleBar = process.platform === 'darwin' || process.platform === 'win32';
+  const usesCustomTitleBar = process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux';
   // macOS vibrancy, on by default; users can disable it (Appearance settings).
   const useVibrancy = process.platform === 'darwin' && readSettingsRoot().desktopVibrancy !== false;
   const titleBarOverlayEnabled = false;
@@ -2013,7 +2018,7 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
     // here: setting it in the constructor leaves the material uncomposited on a
     // cold launch until a window event. No `transparent: true` either — vibrancy
     // alone is enough and composites reliably once applied to a live window.
-    frame: process.platform === 'win32' ? false : undefined,
+    frame: process.platform === 'win32' || process.platform === 'linux' ? false : undefined,
     autoHideMenuBar: autoHidesNativeMenuBar,
     // Electron's hiddenInset adds its own extra inset, which leaves the controls
     // visibly lower than the app header. Use a plain hidden title bar instead.
@@ -2111,7 +2116,17 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
     debounceWindowStatePersist(browserWindow, false);
   });
   browserWindow.on('close', (event) => {
-    if (process.platform === 'darwin' && !state.quitRequested) {
+    if (state.quitRequested) {
+      // User explicitly quit (tray Quit, menu Quit, app.quit, etc.) — let the
+      // window actually close so app shutdown can proceed normally.
+      debounceWindowStatePersist(browserWindow, true);
+      return;
+    }
+
+    if (process.platform === 'darwin') {
+      // Existing macOS behaviour: hide the last visible window instead of
+      // quitting when the user closes it; the app stays alive in the Dock and
+      // they can re-activate via the tray / dock icon.
       const remainingVisible = BrowserWindow.getAllWindows().filter(
         (window) => !window.isDestroyed() && window.isVisible(),
       ).length;
@@ -2122,6 +2137,17 @@ const createBrowserWindow = ({ label, restoreGeometry, url, runtimeConfig = {} }
         browserWindow.hide();
         return;
       }
+    } else if (state.closeToTray && state.trayAvailable && browserWindow.__ocMiniChat !== true) {
+      // Linux/Windows close-to-tray: hide the main window so the app keeps
+      // running in the system tray. Mini-chat windows still close normally
+      // (they're ephemeral session-scoped surfaces, not the app shell).
+      // Guarded by `trayAvailable` so that on systems where the tray could not
+      // be created (DE without tray support) we fall back to actual close →
+      // quit, which is the only way to keep the app reachable for the user.
+      debounceWindowStatePersist(browserWindow, true);
+      event.preventDefault();
+      browserWindow.hide();
+      return;
     }
 
     debounceWindowStatePersist(browserWindow, true);
@@ -2373,9 +2399,9 @@ const createMiniChatWindow = async ({ mode, sessionId = '', directory = '', proj
     // here: setting it in the constructor leaves the material uncomposited on a
     // cold launch until a window event. No `transparent: true` either — vibrancy
     // alone is enough and composites reliably once applied to a live window.
-    frame: process.platform === 'win32' ? false : undefined,
+    frame: process.platform === 'win32' || process.platform === 'linux' ? false : undefined,
     autoHideMenuBar: process.platform !== 'darwin',
-    titleBarStyle: process.platform === 'darwin' || process.platform === 'win32' ? 'hidden' : 'default',
+    titleBarStyle: process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux' ? 'hidden' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 16, y: 17 } : undefined,
     webPreferences: {
       additionalArguments: [
@@ -4342,41 +4368,85 @@ const resolveTraySurface = () => {
 const trayIconAssets = () => {
   const dir = path.join(resourceRoot(), 'icons', 'tray');
   const statusDir = path.join(dir, 'status');
-  return {
-    idleIconPath: path.join(dir, 'trayTemplate-idle.png'),
-    unseenIconPath: path.join(dir, 'trayTemplate-unseen.png'),
+  const buildSet = (suffix) => ({
+    idleIconPath: path.join(dir, `trayTemplate-idle${suffix}.png`),
+    unseenIconPath: path.join(dir, `trayTemplate-unseen${suffix}.png`),
     breathIconPaths: Array.from({ length: TRAY_BREATH_FRAME_COUNT }, (_, i) =>
-      path.join(dir, `trayTemplate-breath-${String(i).padStart(2, '0')}.png`)),
-    // Per-session status icons shown in the menu rows (left, vertically centred
-    // across the title + sublabel). 'blank' reserves the gutter for idle rows.
+      path.join(dir, `trayTemplate-breath-${String(i).padStart(2, '0')}${suffix}.png`)),
     statusIconPaths: {
-      busy: path.join(statusDir, 'busy.png'),
-      retry: path.join(statusDir, 'retry.png'),
-      error: path.join(statusDir, 'error.png'),
-      unseen: path.join(statusDir, 'unseen.png'),
-      blank: path.join(statusDir, 'blank.png'),
+      busy: path.join(statusDir, `busy${suffix}.png`),
+      retry: path.join(statusDir, `retry${suffix}.png`),
+      error: path.join(statusDir, `error${suffix}.png`),
+      unseen: path.join(statusDir, `unseen${suffix}.png`),
+      blank: path.join(statusDir, `blank${suffix}.png`),
     },
+  });
+  return {
+    // macOS tints template images itself, so the originals work in both modes
+    // there; we still ship a `*-light` set for parity (and so the runtime
+    // doesn't have to special-case darwin when picking a set by theme).
+    dark: buildSet(''),
+    light: buildSet('-light'),
   };
 };
 
 const setupTray = () => {
-  if (process.platform !== 'darwin' || state.trayController) return;
+  // Set up the tray on every desktop platform. macOS uses a rich menu (sessions,
+  // approvals, usage). Linux/Windows also get the tray so the close-to-tray
+  // behaviour has somewhere to live; the same menu is reused — the existing
+  // `Show OpenChamber` and `Quit OpenChamber` entries are exactly what users
+  // want there. The icon assets are the macOS template PNGs; `setTemplateImage`
+  // is a no-op on non-darwin so they render as plain monochrome icons.
+  if (state.trayController) return;
+  if (process.platform === 'linux' || process.platform === 'win32' || process.platform === 'darwin') {
+    // allowed
+  } else {
+    return;
+  }
   const assets = trayIconAssets();
-  if (!fs.existsSync(assets.idleIconPath)) {
-    log.warn('[electron] tray icon missing, skipping tray setup', { iconPath: assets.idleIconPath });
+  if (!fs.existsSync(assets.dark.idleIconPath)) {
+    log.warn('[electron] tray icon missing, skipping tray setup', { iconPath: assets.dark.idleIconPath });
     return;
   }
   try {
     state.trayController = createTrayController({
-      ...assets,
+      // tray.mjs picks the right set (dark/light) at runtime based on
+      // nativeTheme.shouldUseDarkColors and subscribes to the theme change.
+      darkAssets: assets.dark,
+      lightAssets: assets.light,
       onAction: (action) => { void dispatchTrayAction(action); },
+      onToggleWindow: () => {
+        // Quick-toggle affordance used by Linux tray left-click. Hide the main
+        // window if it's visible (to mirror the close-to-tray behaviour the
+        // user already opted into); otherwise bring it back to the foreground.
+        const main = state.mainWindow;
+        if (main && !main.isDestroyed()) {
+          if (main.isVisible() && !main.isMinimized()) {
+            main.hide();
+          } else {
+            if (main.isMinimized()) main.restore();
+            main.show();
+            main.focus();
+          }
+          return;
+        }
+        // No main window yet — create one (e.g. user closed it earlier and the
+        // app stayed alive without one).
+        void openMainWindow().catch((error) => {
+          log.warn('[electron] failed to open main window from tray toggle', error);
+        });
+      },
     });
     // Seed an empty snapshot so the icon appears immediately; the renderer
-    // pushes the real state once the sync stores are mounted.
-    state.trayController.update({ sessions: [], approvals: [] });
+    // pushes the real state (including translated labels) once the sync
+    // stores are mounted. Empty labels → tray.mjs falls back to English.
+    state.trayController.update({ sessions: [], approvals: [], labels: null });
+    state.trayAvailable = true;
+    log.info('[electron] tray ready', { platform: process.platform });
   } catch (error) {
     log.warn('[electron] failed to set up tray', error);
     state.trayController = null;
+    state.trayAvailable = false;
   }
 };
 
@@ -4562,10 +4632,14 @@ app.whenReady().then(async () => {
 
   if (process.platform === 'darwin') {
     Menu.setApplicationMenu(buildMacMenu());
-    setupTray();
   } else {
     Menu.setApplicationMenu(buildAutoHiddenMenu());
   }
+
+  // Tray icon on every desktop platform — macOS uses the rich menu + dock
+  // affordances; Linux/Windows use it as the home for the close-to-tray
+  // hide/restore surface (see state.closeToTray + the close handler above).
+  setupTray();
 
   if (process.platform === 'darwin' && app.isPackaged) {
     const openAtLogin = loginItemSettings?.openAtLogin === true;
