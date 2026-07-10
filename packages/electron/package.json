@@ -4,6 +4,7 @@
   "private": true,
   "description": "Electron desktop runtime for OpenChamber",
   "author": "OpenChamber",
+  "homepage": "https://github.com/btriapitsyn/openchamber",
   "type": "module",
   "main": "./dist-bundle/main.mjs",
   "dependencies": {
@@ -32,8 +33,10 @@
     "verify:opencode-cli:packaged": "node ./scripts/verify-opencode-cli.mjs --packaged",
     "bundle:main": "bun ./scripts/bundle-main.mjs",
     "generate:macos-icon": "node ./scripts/generate-macos-icon-assets.cjs",
+    "generate:linux-icons": "node ./scripts/generate-linux-icons.mjs",
+    "generate:tray-light-icons": "node ./scripts/generate-tray-light-icons.mjs",
     "rebuild:native": "node ./scripts/rebuild-native.mjs",
-    "package": "bun run build:web-assets && bun run prepare:opencode-cli && bun run bundle:main && bun run rebuild:native && node ./scripts/package.mjs",
+    "package": "bun run build:web-assets && bun run generate:linux-icons && bun run generate:tray-light-icons && bun run prepare:opencode-cli && bun run bundle:main && bun run rebuild:native && node ./scripts/package.mjs",
     "finalize:latest-yml": "node ./scripts/finalize-latest-yml.mjs",
     "type-check": "node --check ./main.mjs && node --check ./preload.mjs",
     "lint": "node -e \"process.exit(0)\""
@@ -53,6 +56,10 @@
       {
         "from": "resources/icons/icon.ico",
         "to": "icons/icon.ico"
+      },
+      {
+        "from": "resources/icons/icon.png",
+        "to": "icons/icon.png"
       },
       {
         "from": "resources/icons/tray",
@@ -125,6 +132,30 @@
           "path": "/Applications"
         }
       ]
+    },
+    "linux": {
+      "icon": "resources/icons/icon-set",
+      "category": "Development",
+      "executableName": "openchamber",
+      "target": [
+        "deb",
+        "AppImage"
+      ],
+      "maintainer": "OpenChamber",
+      "vendor": "OpenChamber",
+      "synopsis": "OpenCode, everywhere. Desktop. Browser. Phone."
+    },
+    "deb": {
+      "depends": [
+        "libnotify4",
+        "libxtst6",
+        "libnss3",
+        "libxss1",
+        "libasound2",
+        "libgtk-3-0"
+      ],
+      "category": "Development",
+      "afterInstall": "scripts/after-install-deb.sh"
     },
     "publish": {
       "provider": "github",
