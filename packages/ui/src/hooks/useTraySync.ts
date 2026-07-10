@@ -26,13 +26,17 @@ import type { WorktreeMetadata } from '@/types/worktree';
 import { toast } from '@/components/ui';
 import type { PermissionRequest } from '@/types/permission';
 import type { QuestionRequest } from '@/types/question';
+import { useI18n } from '@/lib/i18n';
+import { useI18nStore } from '@/lib/i18n/store';
 
-// macOS menu bar bridge. The Electron main process owns the Tray UI; this hook
-// streams a compact snapshot of live session/approval state to it via the
-// `desktop_tray_update` IPC command, and routes tray clicks back into the app.
+// System tray bridge. The Electron main process owns the Tray UI; this hook
+// streams a compact snapshot of live session/approval state + translated
+// labels to it via the `desktop_tray_update` IPC command, and routes tray
+// clicks back into the app.
 //
-// Only meaningful on the macOS desktop shell — main.mjs no-ops the command on
-// other platforms, but we still gate here to avoid pointless work.
+// Active on every desktop shell (macOS menu bar, Linux/Windows system tray);
+// the close-to-tray behaviour introduced on Linux relies on this hook keeping
+// the tray menu fresh.
 
 const TRAY_ACTION_EVENT = 'openchamber:tray-action';
 // Event-driven updates do the real work; this is just a slow safety net.
@@ -84,6 +88,48 @@ type TraySnapshot = {
   // Number of chats (root sessions) with unseen activity, for the macOS dock
   // badge. 0 when the user disabled the badge — the main process clears it.
   dockBadgeCount: number;
+  // Translated tray menu strings (resolved in the renderer so the user's
+  // locale is applied immediately, without round-tripping locale changes
+  // through the main process). The main process falls back to English
+  // defaults if a field is missing.
+  labels: TrayLabels;
+};
+
+// User-facing strings rendered in the system tray menu. Every entry has a
+// corresponding `tray.*` i18n key (see messages/*.ts). The tray controller in
+// main.mjs applies English fallbacks for missing keys so a stale or partial
+// snapshot never breaks the menu.
+type TrayLabels = {
+  headerFallback: string;
+  sectionNeedsAttention: string;
+  permissionAllowOnce: string;
+  permissionAllowAlways: string;
+  permissionDeny: string;
+  permissionOpenInApp: string;
+  sessionUntitledFallback: string;
+  sessionSessionLabelFallback: string;
+  sessionPermissionFallback: string;
+  sessionQuestionFallback: string;
+  sectionSessions: string;
+  emptyNoActiveSessions: string;
+  overflowMore: string; // template: '{count} more…'
+  usageModeRemaining: string;
+  usageModeUsed: string;
+  usageMenuLabel: string; // template: 'Usage ({mode})'
+  actionNewSession: string;
+  actionNewMiniChat: string;
+  actionShow: string;
+  actionQuit: string;
+  tooltipNoSessions: string;
+  tooltipSessionCount: string; // template: 'OpenChamber — {count} session'
+  tooltipSessionCountPlural: string; // template: 'OpenChamber — {count} sessions'
+  tooltipAwaitingApproval: string; // template: '{count} awaiting approval'
+  tooltipWithErrors: string; // template: '{count} with errors'
+  tooltipWorking: string; // template: '{count} working'
+  tooltipUnread: string; // template: '{count} unread'
+  tooltipIdleSuffix: string;
+  titleDecisionNeeded: string; // template: '◆ {count}'
+  titleProblem: string; // template: '▲ {count}'
 };
 
 // focus-session / new-session are routed natively by the main process through
@@ -99,9 +145,10 @@ type DesktopBridgeGlobal = {
   ) => Promise<() => void>;
 };
 
-const isMac = (): boolean => {
+const isDesktopPlatform = (): boolean => {
   if (typeof window === 'undefined') return false;
-  return (window as unknown as { __OPENCHAMBER_PLATFORM__?: string }).__OPENCHAMBER_PLATFORM__ === 'darwin';
+  const platform = (window as unknown as { __OPENCHAMBER_PLATFORM__?: string }).__OPENCHAMBER_PLATFORM__;
+  return platform === 'darwin' || platform === 'linux' || platform === 'win32';
 };
 
 const permissionLabel = (request: PermissionRequest): string => {
@@ -315,7 +362,43 @@ const collectStatusPollDirectories = (): Map<string, string[]> => {
   return targets;
 };
 
-const buildSnapshot = (instanceName: string): TraySnapshot => {
+// Resolve every tray menu label through the current locale. Pre-computed here
+// so the main process can stay language-agnostic and English fallbacks cover
+// any field the renderer hasn't pushed yet (e.g. mid-startup).
+const buildLabels = (t: ReturnType<typeof useI18n>['t']): TrayLabels => ({
+  headerFallback: t('tray.header.fallback'),
+  sectionNeedsAttention: t('tray.section.needsAttention'),
+  permissionAllowOnce: t('tray.permission.allowOnce'),
+  permissionAllowAlways: t('tray.permission.allowAlways'),
+  permissionDeny: t('tray.permission.deny'),
+  permissionOpenInApp: t('tray.permission.openInApp'),
+  sessionUntitledFallback: t('tray.session.untitledFallback'),
+  sessionSessionLabelFallback: t('tray.session.sessionLabelFallback'),
+  sessionPermissionFallback: t('tray.session.permissionFallback'),
+  sessionQuestionFallback: t('tray.session.questionFallback'),
+  sectionSessions: t('tray.section.sessions'),
+  emptyNoActiveSessions: t('tray.empty.noActiveSessions'),
+  overflowMore: t('tray.overflow.more'),
+  usageModeRemaining: t('tray.usage.modeRemaining'),
+  usageModeUsed: t('tray.usage.modeUsed'),
+  usageMenuLabel: t('tray.usage.menuLabel'),
+  actionNewSession: t('tray.action.newSession'),
+  actionNewMiniChat: t('tray.action.newMiniChat'),
+  actionShow: t('tray.action.show'),
+  actionQuit: t('tray.action.quit'),
+  tooltipNoSessions: t('tray.tooltip.noSessions'),
+  tooltipSessionCount: t('tray.tooltip.sessionCount'),
+  tooltipSessionCountPlural: t('tray.tooltip.sessionCountPlural'),
+  tooltipAwaitingApproval: t('tray.tooltip.awaitingApproval'),
+  tooltipWithErrors: t('tray.tooltip.withErrors'),
+  tooltipWorking: t('tray.tooltip.working'),
+  tooltipUnread: t('tray.tooltip.unread'),
+  tooltipIdleSuffix: t('tray.tooltip.idleSuffix'),
+  titleDecisionNeeded: t('tray.title.decisionNeeded'),
+  titleProblem: t('tray.title.problem'),
+});
+
+const buildSnapshot = (instanceName: string, labels: TrayLabels): TraySnapshot => {
   const live = collectLiveData();
   const notif = useNotificationStore.getState().index.session;
 
@@ -412,12 +495,14 @@ const buildSnapshot = (instanceName: string): TraySnapshot => {
     }
   }
 
-  return { sessions, approvals, instanceName, usage: buildUsage(), dockBadgeCount };
+  return { sessions, approvals, instanceName, usage: buildUsage(), dockBadgeCount, labels };
 };
 
 export const useTraySync = (): void => {
+  const { t } = useI18n();
+
   React.useEffect(() => {
-    if (!isMac() || !canUseElectronDesktopIPC()) return;
+    if (!isDesktopPlatform() || !canUseElectronDesktopIPC()) return;
 
     let disposed = false;
     let lastSerialized = '';
@@ -425,9 +510,10 @@ export const useTraySync = (): void => {
     // The active instance is fixed per window load (switching hosts re-navigates
     // the window, remounting this hook). Resolve it once, then re-push.
     let instanceName = '';
+    let labels = buildLabels(t);
     const flushNow = () => {
       if (disposed) return;
-      const snapshot = buildSnapshot(instanceName);
+      const snapshot = buildSnapshot(instanceName, labels);
       const serialized = JSON.stringify(snapshot);
       if (serialized === lastSerialized) return;
       lastSerialized = serialized;
@@ -535,6 +621,18 @@ export const useTraySync = (): void => {
     // Usage: push to the tray whenever the quota store changes, and do one
     // initial fetch for enabled providers so the submenu isn't empty on launch.
     const unsubscribeQuota = useQuotaStore.subscribe(() => scheduleFlush());
+    // Locale changes: re-push so the tray menu reflects the new language. We
+    // rebuild labels off the latest t() (the hook captures `t` from the React
+    // closure, which rerenders the effect on locale change because the t
+    // function identity is stable for the same dictionary).
+    const refreshLabels = () => {
+      const next = buildLabels(t);
+      if (JSON.stringify(next) === JSON.stringify(labels)) return;
+      labels = next;
+      scheduleFlush();
+    };
+    // useI18nStore import lives at the top of the file via lib/i18n/store.
+    const unsubscribeLocale = useI18nStore.subscribe(() => refreshLabels());
     void useQuotaStore.getState().loadSettings().then(() => {
       if (disposed) return;
       const { dropdownProviderIds, results } = useQuotaStore.getState();
@@ -570,6 +668,7 @@ export const useTraySync = (): void => {
       unsubscribeUI();
       unsubscribeGlobalStatus();
       unsubscribeQuota();
+      unsubscribeLocale();
       unsubscribeRegistry?.();
       for (const unsub of storeUnsubs.values()) unsub();
       storeUnsubs.clear();
@@ -577,7 +676,7 @@ export const useTraySync = (): void => {
   }, []);
 
   React.useEffect(() => {
-    if (!isMac() || typeof window === 'undefined') return;
+    if (!isDesktopPlatform() || typeof window === 'undefined') return;
     const bridge = (window as unknown as { __OPENCHAMBER_DESKTOP__?: DesktopBridgeGlobal }).__OPENCHAMBER_DESKTOP__;
     const listen = bridge?.listen;
     if (typeof listen !== 'function') return;
